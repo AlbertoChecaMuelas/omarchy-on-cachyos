@@ -14,8 +14,13 @@ fi
 GPU_NAME=$(lspci -d 10de: | grep -E "VGA|3D" | head -n1 | sed 's/.*: //')
 echo "[*] NVIDIA GPU detected: $GPU_NAME"
 
-# Determine if a working NVIDIA driver is already installed
-NVIDIA_DRIVER=$(pacman -Qq | grep -E '^nvidia-(dkms|open-dkms|utils)$' | head -n1 || true)
+# Determine if a working NVIDIA driver (kernel module) is already installed.
+# Recognises the full CachyOS driver family:
+#   - stock:         nvidia, nvidia-open
+#   - DKMS:          nvidia-dkms, nvidia-open-dkms
+#   - kernel module: linux-cachyos-nvidia, linux-cachyos-nvidia-open
+# nvidia-utils alone is userland and does NOT count as a kernel module.
+NVIDIA_DRIVER=$(pacman -Qq | grep -E '^(nvidia|nvidia-open|nvidia-dkms|nvidia-open-dkms|linux-cachyos-nvidia.*)$' | head -n1 || true)
 
 if [[ -n "$NVIDIA_DRIVER" ]]; then
     DRIVER_VERSION=$(pacman -Q "$NVIDIA_DRIVER" 2>/dev/null | awk '{print $2}')
