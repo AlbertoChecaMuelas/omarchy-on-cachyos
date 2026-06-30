@@ -11,9 +11,9 @@ echo "Fetching Omarchy source..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OMARCHY_DIR="$SCRIPT_DIR/../../omarchy"
 
-if [ -f "./fetch-omarchy.sh" ]; then
-    chmod +x ./fetch-omarchy.sh
-    ./fetch-omarchy.sh
+if [ -f "$SCRIPT_DIR/fetch-omarchy.sh" ]; then
+    chmod +x "$SCRIPT_DIR/fetch-omarchy.sh"
+    "$SCRIPT_DIR/fetch-omarchy.sh"
 else
     # Fallback if script is missing
     echo "fetch-omarchy.sh not found, falling back to default clone..."
@@ -65,8 +65,14 @@ else
 fi
 sudo pacman -Syu
 
-# Remove CachyOS SDDM config
+# Remove CachyOS SDDM config (back up original first so re-runs keep the pristine copy)
 if [ -f /etc/sddm.conf ]; then
+    if [ ! -f /etc/sddm.conf.bak ]; then
+        echo "Backing up /etc/sddm.conf to /etc/sddm.conf.bak"
+        sudo cp /etc/sddm.conf /etc/sddm.conf.bak
+    else
+        echo "Existing /etc/sddm.conf.bak found, preserving it."
+    fi
     echo "Removing /etc/sddm.conf"
     sudo rm /etc/sddm.conf
 fi
@@ -87,42 +93,65 @@ export OMARCHY_USER_EMAIL
 echo ""
 echo "Making adjustments to Omarchy install scripts to support CachyOS..."
 
+# Defensive helpers: abort with a clear error if a sed/cp target is missing,
+# so silent failures from upstream structural changes don't leave a half-patched tree.
+run_sed() {
+    local file="${!#}"
+    if [ ! -f "$file" ]; then
+        echo "Error: sed target does not exist: $file" >&2
+        exit 1
+    fi
+    sed -i "$@"
+}
+run_cp() {
+    local src="$1"
+    if [ ! -e "$src" ]; then
+        echo "Error: cp source does not exist: $src" >&2
+        exit 1
+    fi
+    cp "$@"
+}
+
 # Navigate to Omarchy install scripts
-cd "$OMARCHY_DIR"
+cd "$OMARCHY_DIR" || { echo "Error: Failed to cd to $OMARCHY_DIR"; exit 1; }
 
 # Remove tldr installation to prevent conflict with tealdeer install.
-sed -i '/tldr/d' install/omarchy-base.packages
+run_sed '/tldr/d' install/omarchy-base.packages
 
 # Update restart-needed for kernel updates to use cachyos instead of arch
-sed -i "s/ | sed 's\/-arch\/\\\.arch\/'//" bin/omarchy-update-restart
-sed -i "s/'{print \$2}'/'{print \$2 \"-\" \$1}' | sed 's\/-linux\/\/'/" bin/omarchy-update-restart
-sed -i '/linux-cachyos/ ! s/pacman -Q linux/pacman -Q linux-cachyos/' bin/omarchy-update-restart
+run_sed "s/ | sed 's\/-arch\/\\\.arch\/'//" bin/omarchy-update-restart
+run_sed "s/'{print \$2}'/'{print \$2 \"-\" \$1}' | sed 's\/-linux\/\/'/" bin/omarchy-update-restart
+run_sed '/linux-cachyos/ ! s/pacman -Q linux/pacman -Q linux-cachyos/' bin/omarchy-update-restart
 
 # Remove pacman.sh from preflight/all.sh to prevent conflict with cachyos packages
-sed -i '/run_logged \$OMARCHY_INSTALL\/preflight\/pacman\.sh/d' install/preflight/all.sh
+run_sed '/run_logged \$OMARCHY_INSTALL\/preflight\/pacman\.sh/d' install/preflight/all.sh
 
-# Replace nvidia.sh with custom CachyOS 580xx Driver Logic
-cp "$SCRIPT_DIR/nvidia.sh" install/config/hardware/nvidia.sh
+# Replace nvidia.sh with custom CachyOS NVIDIA Driver Logic
+run_cp "$SCRIPT_DIR/nvidia.sh" install/config/hardware/nvidia.sh
 chmod +x install/config/hardware/nvidia.sh
 
 # Fix omarchy-ai-skill.sh symlink to be idempotent on re-runs
-sed -i 's/ln -s/ln -sf/' install/config/omarchy-ai-skill.sh
+run_sed 's/ln -s/ln -sf/' install/config/omarchy-ai-skill.sh
 
 # Remove plymouth.sh source line from install.sh
-sed -i '/run_logged \$OMARCHY_INSTALL\/login\/plymouth\.sh/d' install/login/all.sh
+run_sed '/run_logged \$OMARCHY_INSTALL\/login\/plymouth\.sh/d' install/login/all.sh
 
 # Remove limine-snapper.sh source line from install.sh
-sed -i '/run_logged \$OMARCHY_INSTALL\/login\/limine-snapper\.sh/d' install/login/all.sh
+run_sed '/run_logged \$OMARCHY_INSTALL\/login\/limine-snapper\.sh/d' install/login/all.sh
 
 # Remove alt-bootloaders.sh source line from install.sh
-sed -i '/run_logged \$OMARCHY_INSTALL\/login\/alt-bootloaders\.sh/d' install/login/all.sh
+run_sed '/run_logged \$OMARCHY_INSTALL\/login\/alt-bootloaders\.sh/d' install/login/all.sh
 
 # Remove pacman.sh from post-install/all.sh to prevent conflict with cachyos packages
-sed -i '/run_logged \$OMARCHY_INSTALL\/post-install\/pacman\.sh/d' install/post-install/all.sh
+run_sed '/run_logged \$OMARCHY_INSTALL\/post-install\/pacman\.sh/d' install/post-install/all.sh
 
 # Disable wpa_supplicant and configure NetworkManager to use iwd backend.
 # CachyOS enables wpa_supplicant by default, which conflicts with omarchy's iwd,
 # causing WiFi to appear connected but have no IP or connectivity.
+if [ ! -f install/config/hardware/network.sh ]; then
+    echo "Error: install/config/hardware/network.sh does not exist" >&2
+    exit 1
+fi
 cat >> install/config/hardware/network.sh << 'NETEOF'
 
 # Disable wpa_supplicant to prevent conflict with iwd
@@ -140,7 +169,7 @@ NETEOF
 
 # Pin walker to the omarchy repo so CachyOS doesn't override it with an
 # incompatible version that breaks compatibility with elephant.
-sed -i '1a\
+run_sed '1a\
 # Pin walker to omarchy repo to prevent CachyOS version conflict\
 if ! grep -q "^IgnorePkg.*walker" /etc/pacman.conf 2>/dev/null; then\
   if grep -q "^IgnorePkg" /etc/pacman.conf; then\
@@ -152,12 +181,13 @@ fi\
 ' install/config/walker-elephant.sh
 
 # Update mise activation to support both bash and fish
-sed -i 's/omarchy-cmd-present mise && eval "\$(mise activate bash)"/if [ "\$SHELL" = "\/bin\/bash" ] \&\& command -v mise \&> \/dev\/null; then\n  eval "\$(mise activate bash)"\nelif [ "\$SHELL" = "\/bin\/fish" ] \&\& command -v mise \&> \/dev\/null; then\n  mise activate fish | source\nfi/' config/uwsm/env
+run_sed 's/omarchy-cmd-present mise && eval "\$(mise activate bash)"/if [ "\$SHELL" = "\/bin\/bash" ] \&\& command -v mise \&> \/dev\/null; then\n  eval "\$(mise activate bash)"\nelif [ "\$SHELL" = "\/bin\/fish" ] \&\& command -v mise \&> \/dev\/null; then\n  mise activate fish | source\nfi/' config/uwsm/env
 
 # Copy omarchy installation files to ~/.local/share/omarchy
-mkdir -p ~/.local/share/omarchy
-cp -r . ~/.local/share/omarchy
-cd ~/.local/share/omarchy
+rm -rf "$HOME/.local/share/omarchy"
+mkdir -p "$HOME/.local/share/omarchy"
+cp -r . "$HOME/.local/share/omarchy"
+cd "$HOME/.local/share/omarchy"
 
 # Pause and prompt for acknowledgment to begin installation
 echo ""
